@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../theme.dart';
 import '../main_shell.dart';
@@ -11,17 +12,11 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  static const String _hardcodedEmail = 'staff@borneomedispa.my';
-  static const String _hardcodedPassword = 'password123';
-
-  final TextEditingController _emailController = TextEditingController(
-    text: _hardcodedEmail,
-  );
-  final TextEditingController _passwordController = TextEditingController(
-    text: _hardcodedPassword,
-  );
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
 
   bool _hide = true;
+  bool _isLoading = false;
 
   @override
   void dispose() {
@@ -30,31 +25,62 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  bool get _isEmailValid =>
-      _emailController.text.trim().toLowerCase() == _hardcodedEmail;
+  bool get _isEmailValid {
+    final email = _emailController.text.trim();
+    return email.contains('@') && email.contains('.');
+  }
 
-  void _handleSignIn() {
-    final email = _emailController.text.trim().toLowerCase();
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: inter(12, w: FontWeight.w500, c: kWhite),
+        ),
+        backgroundColor: Colors.red.shade700,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _handleSignIn() async {
+    final email = _emailController.text.trim();
     final password = _passwordController.text;
 
-    if (email == _hardcodedEmail && password == _hardcodedPassword) {
+    if (email.isEmpty || password.isEmpty) {
+      _showError('Please enter your staff email and password.');
+      return;
+    }
+
+    setState(() => _isLoading = true);
+
+    try {
+      final response = await Supabase.instance.client.auth.signInWithPassword(
+        email: email,
+        password: password,
+      );
+
+      debugPrint(
+        'Supabase connected & signed in! User: ${response.user?.email}',
+      );
+
+      if (!mounted) return;
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => const MainShell()),
       );
-      return;
+    } on AuthException catch (e) {
+      debugPrint('Supabase sign-in failed: ${e.message}');
+      _showError(e.message);
+    } catch (e) {
+      debugPrint('Supabase connection failed: $e');
+      _showError('Unable to sign in. Please try again.');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Invalid staff email or password.',
-          style: inter(12, w: FontWeight.w500, c: kWhite),
-        ),
-        backgroundColor: Colors.red.shade700,
-        duration: const Duration(seconds: 2),
-      ),
-    );
   }
 
   InputDecoration _dec(IconData icon, {Widget? suffix, String? hint}) =>
@@ -121,7 +147,7 @@ class _LoginPageState extends State<LoginPage> {
                 style: inter(14),
                 decoration: _dec(
                   Icons.mail_outline,
-                  hint: _hardcodedEmail,
+                  hint: 'staff@borneomedispa.my',
                   suffix: _isEmailValid
                       ? const Icon(Icons.check_circle, color: Color(0xFF4CAF50))
                       : null,
@@ -160,11 +186,20 @@ class _LoginPageState extends State<LoginPage> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                  onPressed: _handleSignIn,
-                  child: Text(
-                    'Sign In',
-                    style: inter(16, w: FontWeight.w500, c: kWhite),
-                  ),
+                  onPressed: _isLoading ? null : _handleSignIn,
+                  child: _isLoading
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Text(
+                          'Sign In',
+                          style: inter(16, w: FontWeight.w500, c: kWhite),
+                        ),
                 ),
               ),
               const SizedBox(height: 20),

@@ -47,3 +47,16 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+subprojects {
+    afterEvaluate {
+        val androidExt = extensions.findByName("android")
+        if (androidExt is com.android.build.gradle.BaseExtension) {
+            if (androidExt.compileSdkVersion == null ||
+                (androidExt.compileSdkVersion?.removePrefix("android-")?.toIntOrNull() ?: 0) < 36
+            ) {
+                androidExt.compileSdkVersion(36)
+            }
+        }
+    }
+}

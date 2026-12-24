@@ -35,7 +35,21 @@ class _MainShellState extends State<MainShell> {
   Widget _buildBody() {
     switch (_index) {
       case 0:
-        return const HomePage();
+        return HomePage(
+          onNavigateToInventory: () => setState(() {
+            _actionsOpen = false;
+            _index = 1;
+          }),
+          onNavigateToInsight: () => setState(() {
+            _actionsOpen = false;
+            _index = 3;
+          }),
+          onNavigateToAlerts: () => setState(() {
+            _actionsOpen = false;
+            _index = 4;
+          }),
+          onNavigateToScan: () => _openQuickRoute(const BoMIScanPage()),
+        );
       case 1:
         return const InventoryPage();
       case 3:
@@ -86,11 +100,11 @@ class _MainShellState extends State<MainShell> {
               child: Center(
                 child: _QuickActionsWheel(
                   onStockIn: () => _openQuickRoute(
-                    const StockMovementPage(initialIsStockOut: true),
+                    const StockMovementPage(initialIsStockOut: false),
                   ),
                   onBomiScan: () => _openQuickRoute(const BoMIScanPage()),
                   onStockOut: () => _openQuickRoute(
-                    const StockMovementPage(initialIsStockOut: false),
+                    const StockMovementPage(initialIsStockOut: true),
                   ),
                 ),
               ),

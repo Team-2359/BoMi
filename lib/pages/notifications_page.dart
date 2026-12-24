@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../theme.dart';
 
-enum _NotificationCategory { lowStock, expiring, info }
+enum _NotificationCategory { lowStock, expiring, expired, info }
 
 class _NotificationItem {
   final String id;
@@ -32,42 +33,186 @@ class NotificationsPage extends StatefulWidget {
 class _NotificationsPageState extends State<NotificationsPage> {
   String _selectedTab = 'All';
 
-  static const List<String> _tabs = ['All', 'Low stock', 'Expiring'];
+  static const List<String> _tabs = ['All', 'Low stock', 'Expiring', 'Expired'];
 
-  final List<_NotificationItem> _notifications = [
-    _NotificationItem(
-      id: 'n1',
-      title: 'Skinflix Brightening',
-      subtitle: '3 boxes remaining',
-      timeAgo: '5 min ago',
-      category: _NotificationCategory.lowStock,
-      isRead: false,
-    ),
-    _NotificationItem(
-      id: 'n2',
-      title: 'Vitamin C Booster',
-      subtitle: '14 bottles • expires 16 Oct 2026',
-      timeAgo: '50 min ago',
-      category: _NotificationCategory.expiring,
-      isRead: false,
-    ),
-    _NotificationItem(
-      id: 'n3',
-      title: 'New supplier catalogue',
-      subtitle: 'MedSupply added 11 items',
-      timeAgo: '3 hr ago',
-      category: _NotificationCategory.info,
-      isRead: true,
-    ),
-    _NotificationItem(
-      id: 'n4',
-      title: 'Sunscreen SPF 50',
-      subtitle: '4 pack remaining',
-      timeAgo: 'Yesterday, 3:30pm',
-      category: _NotificationCategory.lowStock,
-      isRead: true,
-    ),
-  ];
+  List<_NotificationItem> _notifications = [];
+  final Set<String> _readIds = {};
+  bool _isLoading = true;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchNotifications();
+  }
+
+  Future<void> _fetchNotifications() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final response = await Supabase.instance.client
+          .from('inventory')
+          .select('''
+            inventory_id,
+            current_stock,
+            min_stock_level,
+            reorder_marked,
+            updated_at,
+            products!inner (
+              product_id,
+              product_name,
+              unit_of_measure,
+              product_batches (
+                batch_id,
+                batch_number,
+                quantity,
+                expiry_date,
+                created_at
+              )
+            )
+          ''')
+          .eq('branch_id', 1)
+          .order('inventory_id', ascending: true);
+
+      final rows = (response as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+
+      final generated = <_NotificationItem>[];
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+
+      for (final row in rows) {
+        final product = row['products'] as Map<String, dynamic>? ?? {};
+        final name = (product['product_name'] ?? 'Unnamed item').toString();
+        final unit = (product['unit_of_measure'] ?? 'units').toString();
+        final inventoryId = row['inventory_id'].toString();
+
+        final currentStock = (row['current_stock'] as num?)?.toDouble() ?? 0.0;
+        final minStock = (row['min_stock_level'] as num?)?.toDouble() ?? 0.0;
+        final reorderMarked = row['reorder_marked'] == true;
+        final updatedAt = DateTime.tryParse(
+          row['updated_at']?.toString() ?? '',
+        );
+
+        // 1. Low stock notification
+        if (currentStock <= minStock || reorderMarked) {
+          final id = 'low_$inventoryId';
+          generated.add(
+            _NotificationItem(
+              id: id,
+              title: name,
+              subtitle:
+                  '${_formatNum(currentStock)} $unit remaining • Min ${_formatNum(minStock)}',
+              timeAgo: _formatTimeAgo(updatedAt),
+              category: _NotificationCategory.lowStock,
+              isRead: _readIds.contains(id),
+            ),
+          );
+        }
+
+        // 2. Expired / Expiring soon notifications from product_batches
+        final rawBatches = product['product_batches'] as List? ?? [];
+        final batches = rawBatches
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+
+        for (final batch in batches) {
+          final qty = (batch['quantity'] as num?)?.toDouble() ?? 0.0;
+          final expiryStr = batch['expiry_date'] as String?;
+          if (qty <= 0 || expiryStr == null) continue;
+
+          final expiryDate = DateTime.tryParse(expiryStr);
+          if (expiryDate == null) continue;
+
+          final expiryDay = DateTime(
+            expiryDate.year,
+            expiryDate.month,
+            expiryDate.day,
+          );
+          final daysLeft = expiryDay.difference(today).inDays;
+          final batchId = batch['batch_id'].toString();
+          final batchCreated = DateTime.tryParse(
+            batch['created_at']?.toString() ?? '',
+          );
+
+          if (daysLeft < 0) {
+            final id = 'expired_$batchId';
+            generated.add(
+              _NotificationItem(
+                id: id,
+                title: name,
+                subtitle:
+                    '${_formatNum(qty)} $unit • expired ${_formatDate(expiryDay)}',
+                timeAgo: _formatTimeAgo(batchCreated),
+                category: _NotificationCategory.expired,
+                isRead: _readIds.contains(id),
+              ),
+            );
+          } else if (daysLeft <= 90) {
+            final id = 'exp_$batchId';
+            generated.add(
+              _NotificationItem(
+                id: id,
+                title: name,
+                subtitle:
+                    '${_formatNum(qty)} $unit • expires ${_formatDate(expiryDay)}',
+                timeAgo: _formatTimeAgo(batchCreated),
+                category: _NotificationCategory.expiring,
+                isRead: _readIds.contains(id),
+              ),
+            );
+          }
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _notifications = generated;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
+
+  String _formatNum(double value) =>
+      value % 1 == 0 ? value.toInt().toString() : value.toStringAsFixed(1);
+
+  String _formatDate(DateTime date) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${date.day} ${months[date.month - 1]} ${date.year}';
+  }
+
+  String _formatTimeAgo(DateTime? dateTime) {
+    if (dateTime == null) return 'Recently';
+    final diff = DateTime.now().difference(dateTime.toLocal());
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
+    if (diff.inHours < 24) return '${diff.inHours} hr ago';
+    if (diff.inDays == 1) return 'Yesterday';
+    return '${diff.inDays} days ago';
+  }
 
   int get _unreadCount => _notifications.where((n) => !n.isRead).length;
 
@@ -79,12 +224,18 @@ class _NotificationsPageState extends State<NotificationsPage> {
       .where((n) => n.category == _NotificationCategory.expiring)
       .length;
 
+  int get _expiredCount => _notifications
+      .where((n) => n.category == _NotificationCategory.expired)
+      .length;
+
   int _badgeCountForTab(String tab) {
     switch (tab) {
       case 'Low stock':
         return _lowStockCount;
       case 'Expiring':
         return _expiringCount;
+      case 'Expired':
+        return _expiredCount;
       default:
         return _unreadCount;
     }
@@ -100,6 +251,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
         return _notifications
             .where((n) => n.category == _NotificationCategory.expiring)
             .toList();
+      case 'Expired':
+        return _notifications
+            .where((n) => n.category == _NotificationCategory.expired)
+            .toList();
       default:
         return _notifications;
     }
@@ -109,6 +264,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
     if (!item.isRead) {
       setState(() {
         item.isRead = true;
+        _readIds.add(item.id);
       });
     }
   }
@@ -186,7 +342,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   ),
                   const SizedBox(height: 14),
 
-                  // Three Filter Tabs
+                  // Four Filter Tabs
                   Row(
                     children: List.generate(_tabs.length, (index) {
                       final tab = _tabs[index];
@@ -196,7 +352,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                       return Expanded(
                         child: Padding(
                           padding: EdgeInsets.only(
-                            right: index < _tabs.length - 1 ? 10 : 0,
+                            right: index < _tabs.length - 1 ? 8 : 0,
                           ),
                           child: GestureDetector(
                             onTap: () => setState(() => _selectedTab = tab),
@@ -216,23 +372,26 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Text(
-                                    tab,
-                                    style: inter(
-                                      12.5,
-                                      w: isSelected
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      c: isSelected ? kWhite : kDark,
+                                  Flexible(
+                                    child: Text(
+                                      tab,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: inter(
+                                        11.5,
+                                        w: isSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                        c: isSelected ? kWhite : kDark,
+                                      ),
                                     ),
                                   ),
                                   if (badgeCount > 0) ...[
-                                    const SizedBox(width: 4),
+                                    const SizedBox(width: 3),
                                     Transform.translate(
                                       offset: const Offset(0, -5),
                                       child: Container(
-                                        width: 17,
-                                        height: 17,
+                                        width: 16,
+                                        height: 16,
                                         alignment: Alignment.center,
                                         decoration: const BoxDecoration(
                                           color: Color(0xFFE53935),
@@ -241,7 +400,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                                         child: Text(
                                           '$badgeCount',
                                           style: inter(
-                                            9.5,
+                                            9,
                                             w: FontWeight.w700,
                                             c: kWhite,
                                           ),
@@ -262,29 +421,79 @@ class _NotificationsPageState extends State<NotificationsPage> {
             ),
 
             // Notification Cards List
-            Expanded(
-              child: visibleItems.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No notifications',
-                        style: inter(13, c: Colors.black45),
-                      ),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                      itemCount: visibleItems.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 12),
-                      itemBuilder: (context, index) {
-                        final item = visibleItems[index];
-                        return _NotificationCard(
-                          item: item,
-                          onTap: () => _markAsRead(item),
-                        );
-                      },
-                    ),
+            Expanded(child: _buildBody(visibleItems)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(List<_NotificationItem> visibleItems) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator(color: kDark));
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Failed to load notifications',
+                style: inter(14, w: FontWeight.w600, c: kDark),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _errorMessage!,
+                textAlign: TextAlign.center,
+                style: inter(11, c: Colors.black54),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: _fetchNotifications,
+                style: ElevatedButton.styleFrom(backgroundColor: kDark),
+                child: Text(
+                  'Retry',
+                  style: inter(12, w: FontWeight.w600, c: kWhite),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (visibleItems.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _fetchNotifications,
+        color: kDark,
+        child: ListView(
+          children: [
+            const SizedBox(height: 80),
+            Center(
+              child: Text(
+                'No notifications',
+                style: inter(13, c: Colors.black45),
+              ),
             ),
           ],
         ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _fetchNotifications,
+      color: kDark,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        itemCount: visibleItems.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 12),
+        itemBuilder: (context, index) {
+          final item = visibleItems[index];
+          return _NotificationCard(item: item, onTap: () => _markAsRead(item));
+        },
       ),
     );
   }
@@ -302,6 +511,8 @@ class _NotificationCard extends StatelessWidget {
         return item.isRead ? const Color(0xFFFCF3F2) : const Color(0xFFFDE8E6);
       case _NotificationCategory.expiring:
         return item.isRead ? const Color(0xFFFEF7EC) : const Color(0xFFFEE8C8);
+      case _NotificationCategory.expired:
+        return item.isRead ? const Color(0xFFFAF2F3) : const Color(0xFFF5E6E8);
       case _NotificationCategory.info:
         return item.isRead ? const Color(0xFFFAF3F3) : const Color(0xFFF5EBEB);
     }
@@ -313,6 +524,8 @@ class _NotificationCard extends StatelessWidget {
         return item.isRead ? const Color(0xFFF0A8A6) : const Color(0xFFE53935);
       case _NotificationCategory.expiring:
         return item.isRead ? const Color(0xFFF7C48B) : const Color(0xFFF58220);
+      case _NotificationCategory.expired:
+        return item.isRead ? const Color(0xFFCFA1A8) : const Color(0xFF9E1C2E);
       case _NotificationCategory.info:
         return item.isRead ? const Color(0xFFA5D6A7) : const Color(0xFF66BB6A);
     }
@@ -324,6 +537,8 @@ class _NotificationCard extends StatelessWidget {
         return Icons.warning_amber_rounded;
       case _NotificationCategory.expiring:
         return Icons.access_time_rounded;
+      case _NotificationCategory.expired:
+        return Icons.event_busy_rounded;
       case _NotificationCategory.info:
         return Icons.info_outline_rounded;
     }

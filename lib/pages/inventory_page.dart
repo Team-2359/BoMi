@@ -1,10 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../theme.dart';
 import 'item_details_page.dart';
+import 'stock_movement_history_page.dart';
 
 class InventoryPage extends StatefulWidget {
   const InventoryPage({super.key});
+
+  /// Call `InventoryPage.notifyStockChanged()` from anywhere after
+  /// saving a stock update so InventoryPage auto-refreshes immediately.
+  static final ValueNotifier<int> refreshTrigger = ValueNotifier<int>(0);
+
+  static void notifyStockChanged() {
+    refreshTrigger.value++;
+  }
 
   @override
   State<InventoryPage> createState() => _InventoryPageState();
@@ -15,38 +25,135 @@ class _InventoryPageState extends State<InventoryPage> {
   String _selectedCategory = 'All';
   String _searchQuery = '';
 
-  static const List<_InventoryItem> _items = [
-    _InventoryItem(
-      initials: 'Hf',
-      name: 'Hyaluronic filler',
-      category: 'Treatment',
-      unitText: '12 Units',
-      minText: null,
-      stockLabel: 'Stock : 4',
-      progress: 0.24,
-      status: 'Low',
-    ),
-    _InventoryItem(
-      initials: 'VC',
-      name: 'Vitamin C serum',
-      category: 'Skincare',
-      unitText: '4 boxes',
-      minText: '• Min 10',
-      stockLabel: 'Stock : 40',
-      progress: 0.62,
-      status: 'In stock',
-    ),
-    _InventoryItem(
-      initials: 'Ng',
-      name: 'Nitrile gloves (M)',
-      category: 'Treatment',
-      unitText: '6 packs',
-      minText: '• Min 12',
-      stockLabel: 'Stock : 21',
-      progress: 0.45,
-      status: 'Expiring',
-    ),
-  ];
+  List<_InventoryItem> _items = [];
+  List<String> _categories = const ['All'];
+  bool _isLoading = true;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    InventoryPage.refreshTrigger.addListener(_onExternalStockChange);
+    _fetchInventory();
+  }
+
+  void _onExternalStockChange() {
+    if (mounted) {
+      _fetchInventory(showLoader: false);
+    }
+  }
+
+  Future<void> _fetchInventory({bool showLoader = true}) async {
+    if (showLoader) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    } else {
+      _errorMessage = null;
+    }
+
+    final supabase = Supabase.instance.client;
+
+    try {
+      int branchId = 1;
+      final userId = supabase.auth.currentUser?.id;
+      if (userId != null) {
+        try {
+          final userRow = await supabase
+              .from('users')
+              .select('branch_id')
+              .eq('user_id', userId)
+              .maybeSingle();
+          final dbBranch = (userRow?['branch_id'] as num?)?.toInt();
+          if (dbBranch != null && dbBranch > 0) {
+            branchId = dbBranch;
+          }
+        } on PostgrestException catch (e) {
+          debugPrint(
+            '[InventoryPage] users lookup skipped: ${e.code} ${e.message}',
+          );
+        }
+      }
+
+      List<dynamic> response = await supabase
+          .from('inventory')
+          .select('''
+            inventory_id,
+            current_stock,
+            min_stock_level,
+            reorder_marked,
+            products!inner (
+              product_id,
+              product_name,
+              product_code,
+              unit_of_measure,
+              product_categories (
+                category_name
+              ),
+              product_batches (
+                expiry_date,
+                quantity
+              )
+            )
+          ''')
+          .eq('branch_id', branchId)
+          .order('inventory_id', ascending: true);
+
+      if (response.isEmpty) {
+        response = await supabase
+            .from('inventory')
+            .select('''
+            inventory_id,
+            current_stock,
+            min_stock_level,
+            reorder_marked,
+            products!inner (
+              product_id,
+              product_name,
+              product_code,
+              unit_of_measure,
+              product_categories (
+                category_name
+              ),
+              product_batches (
+                expiry_date,
+                quantity
+              )
+            )
+          ''')
+            .order('inventory_id', ascending: true);
+      }
+
+      final rows = response
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      final parsedItems = rows.map(_InventoryItem.fromSupabase).toList();
+
+      final categorySet = <String>{'All'};
+      for (final item in parsedItems) {
+        if (item.category.isNotEmpty) {
+          categorySet.add(item.category);
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _items = parsedItems;
+        _categories = categorySet.toList();
+        if (!_categories.contains(_selectedCategory)) {
+          _selectedCategory = 'All';
+        }
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
 
   List<_InventoryItem> get _filteredItems {
     return _items.where((item) {
@@ -56,22 +163,42 @@ class _InventoryPageState extends State<InventoryPage> {
       final matchesQuery =
           q.isEmpty ||
           item.name.toLowerCase().contains(q) ||
-          item.initials.toLowerCase().contains(q);
+          item.initials.toLowerCase().contains(q) ||
+          item.productCode.toLowerCase().contains(q);
       return matchesCategory && matchesQuery;
     }).toList();
   }
 
   @override
   void dispose() {
+    InventoryPage.refreshTrigger.removeListener(_onExternalStockChange);
     _searchController.dispose();
     super.dispose();
   }
 
-  void _openItemDetails() {
-    Navigator.push(
+  Future<void> _openItemDetails(_InventoryItem item) async {
+    await Navigator.push<bool>(
       context,
-      MaterialPageRoute<void>(builder: (_) => const ItemDetailsPage()),
+      MaterialPageRoute<bool>(
+        builder: (_) => ItemDetailsPage(
+          inventoryId: item.inventoryId,
+          productId: item.productId,
+        ),
+      ),
     );
+    if (mounted) {
+      await _fetchInventory(showLoader: false);
+    }
+  }
+
+  Future<void> _openMovementHistory() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const StockMovementHistoryPage()),
+    );
+    if (mounted) {
+      await _fetchInventory(showLoader: false);
+    }
   }
 
   void _showFilterSheet() {
@@ -94,7 +221,7 @@ class _InventoryPageState extends State<InventoryPage> {
                   style: playfair(18, w: FontWeight.w700, c: kDark),
                 ),
                 const SizedBox(height: 12),
-                ...['All', 'Skincare', 'Treatment'].map((cat) {
+                ..._categories.map((cat) {
                   final selected = _selectedCategory == cat;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -134,11 +261,11 @@ class _InventoryPageState extends State<InventoryPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Header Bar (matches BoMI Insight, BoMI Scan & Alerts height)
+            // Top Header Bar with Movement History button
             Container(
               width: double.infinity,
               color: kWhite,
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 14),
               child: SizedBox(
                 height: 34,
                 child: Row(
@@ -147,6 +274,18 @@ class _InventoryPageState extends State<InventoryPage> {
                     Text(
                       'Inventory',
                       style: playfair(24, w: FontWeight.w700, c: kDark),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: 'Movement History',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: _openMovementHistory,
+                      icon: const Icon(
+                        Icons.history_rounded,
+                        color: kDark,
+                        size: 24,
+                      ),
                     ),
                   ],
                 ),
@@ -175,7 +314,7 @@ class _InventoryPageState extends State<InventoryPage> {
                               ),
                             ),
                             Text(
-                              '167 items',
+                              '${_items.length} ${_items.length == 1 ? 'item' : 'items'}',
                               style: inter(
                                 11,
                                 w: FontWeight.w400,
@@ -234,69 +373,56 @@ class _InventoryPageState extends State<InventoryPage> {
                         ),
                         const SizedBox(height: 14),
 
-                        // 3 Category tabs: All, Skincare, Treatment
-                        Row(
-                          children: ['All', 'Skincare', 'Treatment'].map((
-                            category,
-                          ) {
-                            final selected = _selectedCategory == category;
-                            final isLast = category == 'Treatment';
-                            return Expanded(
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  right: isLast ? 0 : 10,
-                                ),
-                                child: GestureDetector(
-                                  onTap: () => setState(
-                                    () => _selectedCategory = category,
-                                  ),
-                                  child: Container(
-                                    height: 40,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: selected ? kDark : kWhite,
-                                      borderRadius: BorderRadius.circular(12),
-                                      boxShadow: const [
-                                        BoxShadow(
-                                          color: Color(0x05000000),
-                                          blurRadius: 6,
-                                          offset: Offset(0, 2),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Text(
-                                      category,
-                                      style: inter(
-                                        12,
-                                        w: selected
-                                            ? FontWeight.w600
-                                            : FontWeight.w400,
-                                        c: selected ? kWhite : kDark,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: 14),
-
-                        // Item cards list
-                        Expanded(
+                        // Dynamic category tabs
+                        SizedBox(
+                          height: 40,
                           child: ListView.separated(
-                            padding: const EdgeInsets.only(bottom: 140),
-                            itemCount: visibleItems.length,
+                            scrollDirection: Axis.horizontal,
+                            itemCount: _categories.length,
                             separatorBuilder: (context, index) =>
-                                const SizedBox(height: 12),
+                                const SizedBox(width: 10),
                             itemBuilder: (context, index) {
-                              return _InventoryCard(
-                                item: visibleItems[index],
-                                onTap: _openItemDetails,
+                              final category = _categories[index];
+                              final selected = _selectedCategory == category;
+                              return GestureDetector(
+                                onTap: () => setState(
+                                  () => _selectedCategory = category,
+                                ),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                  ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: selected ? kDark : kWhite,
+                                    borderRadius: BorderRadius.circular(12),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x05000000),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    category,
+                                    style: inter(
+                                      12,
+                                      w: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      c: selected ? kWhite : kDark,
+                                    ),
+                                  ),
+                                ),
                               );
                             },
                           ),
                         ),
+                        const SizedBox(height: 14),
+
+                        // Item cards list / loading / error states
+                        Expanded(child: _buildListBody(visibleItems)),
                       ],
                     ),
                   ),
@@ -349,11 +475,93 @@ class _InventoryPageState extends State<InventoryPage> {
       ),
     );
   }
+
+  Widget _buildListBody(List<_InventoryItem> visibleItems) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator(color: kDark));
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Failed to load inventory',
+                style: inter(14, w: FontWeight.w600, c: kDark),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _errorMessage!,
+                textAlign: TextAlign.center,
+                style: inter(
+                  11,
+                  w: FontWeight.w400,
+                  c: const Color(0xFF8E8E93),
+                ),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: _fetchInventory,
+                style: ElevatedButton.styleFrom(backgroundColor: kDark),
+                child: Text(
+                  'Retry',
+                  style: inter(12, w: FontWeight.w600, c: kWhite),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (visibleItems.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _fetchInventory,
+        child: ListView(
+          children: [
+            const SizedBox(height: 80),
+            Center(
+              child: Text(
+                'No inventory items found',
+                style: inter(
+                  13,
+                  w: FontWeight.w400,
+                  c: const Color(0xFF8E8E93),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _fetchInventory,
+      color: kDark,
+      child: ListView.separated(
+        padding: const EdgeInsets.only(bottom: 140),
+        itemCount: visibleItems.length,
+        separatorBuilder: (context, index) => const SizedBox(height: 12),
+        itemBuilder: (context, index) {
+          return _InventoryCard(
+            item: visibleItems[index],
+            onTap: () => _openItemDetails(visibleItems[index]),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _InventoryItem {
+  final int inventoryId;
+  final int productId;
   final String initials;
   final String name;
+  final String productCode;
   final String category;
   final String unitText;
   final String? minText;
@@ -362,8 +570,11 @@ class _InventoryItem {
   final String status;
 
   const _InventoryItem({
+    required this.inventoryId,
+    required this.productId,
     required this.initials,
     required this.name,
+    required this.productCode,
     required this.category,
     required this.unitText,
     required this.minText,
@@ -371,6 +582,95 @@ class _InventoryItem {
     required this.progress,
     required this.status,
   });
+
+  factory _InventoryItem.fromSupabase(Map<String, dynamic> row) {
+    final product = row['products'] as Map<String, dynamic>? ?? {};
+    final categoryMap =
+        product['product_categories'] as Map<String, dynamic>? ?? {};
+    final rawBatches = product['product_batches'] as List? ?? [];
+    final batches = rawBatches
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    final inventoryId = (row['inventory_id'] as num?)?.toInt() ?? 0;
+    final productId = (product['product_id'] as num?)?.toInt() ?? 0;
+    final name = (product['product_name'] ?? 'Unnamed item').toString();
+    final productCode = (product['product_code'] ?? '').toString();
+    final category = (categoryMap['category_name'] ?? 'Uncategorized')
+        .toString();
+    final unit = (product['unit_of_measure'] ?? 'units').toString();
+
+    final currentStock = (row['current_stock'] as num?)?.toDouble() ?? 0.0;
+    final minStock = (row['min_stock_level'] as num?)?.toDouble() ?? 0.0;
+    final reorderMarked = row['reorder_marked'] == true;
+
+    bool isExpired = false;
+    bool isExpiringSoon = false;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    for (final batch in batches) {
+      final qty = (batch['quantity'] as num?)?.toDouble() ?? 0.0;
+      final expiryStr = batch['expiry_date'] as String?;
+      if (qty > 0 && expiryStr != null) {
+        final expiryDate = DateTime.tryParse(expiryStr);
+        if (expiryDate != null) {
+          final expiryDay = DateTime(
+            expiryDate.year,
+            expiryDate.month,
+            expiryDate.day,
+          );
+          if (expiryDay.isBefore(today)) {
+            isExpired = true;
+          } else if (expiryDay.difference(today).inDays <= 90) {
+            isExpiringSoon = true;
+          }
+        }
+      }
+    }
+
+    String status;
+    if (isExpired) {
+      status = 'Expired';
+    } else if (currentStock <= minStock || reorderMarked) {
+      status = 'Low';
+    } else if (isExpiringSoon) {
+      status = 'Expiring';
+    } else {
+      status = 'In stock';
+    }
+
+    final targetMax = minStock > 0 ? minStock * 3 : 100.0;
+    final progress = (currentStock / targetMax).clamp(0.05, 1.0);
+
+    String formatNum(double value) =>
+        value % 1 == 0 ? value.toInt().toString() : value.toStringAsFixed(1);
+
+    return _InventoryItem(
+      inventoryId: inventoryId,
+      productId: productId,
+      initials: _buildInitials(name),
+      name: name,
+      productCode: productCode,
+      category: category,
+      unitText: '${formatNum(currentStock)}$unit',
+      minText: minStock > 0 ? '• Min ${formatNum(minStock)}' : null,
+      stockLabel: 'Stock : ${formatNum(currentStock)}',
+      progress: progress,
+      status: status,
+    );
+  }
+
+  static String _buildInitials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 2) {
+      return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+    }
+    if (name.length >= 2) {
+      return name.substring(0, 2).toUpperCase();
+    }
+    return name.toUpperCase();
+  }
 }
 
 class _InventoryCard extends StatelessWidget {
@@ -385,7 +685,11 @@ class _InventoryCard extends StatelessWidget {
     Color badgeBorder;
     Color accentColor;
 
-    if (item.status == 'Low') {
+    if (item.status == 'Expired') {
+      badgeBg = const Color(0xFFF5E6E8);
+      badgeBorder = const Color(0xFF9E1C2E);
+      accentColor = const Color(0xFF9E1C2E);
+    } else if (item.status == 'Low') {
       badgeBg = const Color(0xFFFDECEC);
       badgeBorder = const Color(0xFFEF5350);
       accentColor = const Color(0xFFFF2D20);
