@@ -31,6 +31,7 @@ class _HomePageState extends State<HomePage> {
   static const int _expiringWindowDays = 90;
 
   bool _isLoading = true;
+  bool _hasLoaded = false;
   bool _isLoggingOut = false;
 
   int _totalItems = 0;
@@ -39,7 +40,7 @@ class _HomePageState extends State<HomePage> {
   int _expiredCount = 0;
   String _priorityText = 'All inventory levels look healthy right now.';
   String? _syncError;
-  String _userName = 'Emily';
+  String _userName = 'User';
   String _userRole = 'Staff';
   String _branchName = 'Borneo Medispa - Miri Branch';
 
@@ -67,7 +68,7 @@ class _HomePageState extends State<HomePage> {
     final supabase = Supabase.instance.client;
     if (mounted) {
       setState(() {
-        _isLoading = true;
+        _isLoading = !_hasLoaded;
         _syncError = null;
       });
     }
@@ -119,41 +120,79 @@ class _HomePageState extends State<HomePage> {
       String branchLabel = branchId == 1
           ? 'Borneo Medispa - Miri Branch'
           : 'Branch #$branchId';
-      try {
-        final branchRow = await supabase
-            .from('branches')
-            .select('branch_name')
-            .eq('branch_id', branchId)
-            .maybeSingle();
-        final bName = branchRow?['branch_name']?.toString();
-        if (bName != null && bName.trim().isNotEmpty) {
-          branchLabel = bName.trim();
-        }
-      } catch (_) {}
+      final branchTask = () async {
+        try {
+          final branchRow = await supabase
+              .from('branches')
+              .select('branch_name')
+              .eq('branch_id', branchId)
+              .maybeSingle();
+          final bName = branchRow?['branch_name']?.toString();
+          if (bName != null && bName.trim().isNotEmpty) {
+            branchLabel = bName.trim();
+          }
+        } catch (_) {}
+      }();
 
       List<dynamic> invRows = const [];
-      try {
-        invRows = await supabase
-            .from('inventory')
-            .select(
-              'inventory_id, current_stock, min_stock_level, reorder_marked, product_id, branch_id',
-            )
-            .eq('branch_id', branchId);
-
-        if (invRows.isEmpty) {
-          final allRows = await supabase
+      final invTask = () async {
+        try {
+          invRows = await supabase
               .from('inventory')
               .select(
                 'inventory_id, current_stock, min_stock_level, reorder_marked, product_id, branch_id',
-              );
-          if (allRows.isNotEmpty) {
-            invRows = allRows;
+              )
+              .eq('branch_id', branchId);
+
+          if (invRows.isEmpty) {
+            final allRows = await supabase
+                .from('inventory')
+                .select(
+                  'inventory_id, current_stock, min_stock_level, reorder_marked, product_id, branch_id',
+                );
+            if (allRows.isNotEmpty) {
+              invRows = allRows;
+            }
           }
+        } on PostgrestException catch (e) {
+          debugPrint(
+            '[HomePage] inventory query failed: ${e.code}${e.message}',
+          );
+          lastError = 'Inventory read failed (${e.code ?? e.message})';
         }
-      } on PostgrestException catch (e) {
-        debugPrint('[HomePage] inventory query failed: ${e.code}${e.message}');
-        lastError = 'Inventory read failed (${e.code ?? e.message})';
-      }
+      }();
+
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final cutoff = today.add(const Duration(days: _expiringWindowDays));
+
+      List<dynamic> batchRows = const [];
+      final batchTask = () async {
+        try {
+          batchRows = await supabase
+              .from('product_batches')
+              .select('batch_id, product_id, expiry_date, quantity')
+              .eq('branch_id', branchId)
+              .gt('quantity', 0)
+              .not('expiry_date', 'is', null)
+              .order('expiry_date', ascending: true);
+
+          if (batchRows.isEmpty) {
+            batchRows = await supabase
+                .from('product_batches')
+                .select('batch_id, product_id, expiry_date, quantity')
+                .gt('quantity', 0)
+                .not('expiry_date', 'is', null)
+                .order('expiry_date', ascending: true);
+          }
+        } on PostgrestException catch (e) {
+          debugPrint('[HomePage] batches query failed: ${e.code}${e.message}');
+          lastError ??= 'Batches read failed (${e.code ?? e.message})';
+        }
+      }();
+
+      // Run the three queries at the same time.
+      await Future.wait([branchTask, invTask, batchTask]);
 
       final totalItems = invRows.length;
       int lowStock = 0;
@@ -168,33 +207,6 @@ class _HomePageState extends State<HomePage> {
           lowStock++;
           priorityProductId ??= (row['product_id'] as num?)?.toInt();
         }
-      }
-
-      final now = DateTime.now();
-      final today = DateTime(now.year, now.month, now.day);
-      final cutoff = today.add(const Duration(days: _expiringWindowDays));
-
-      List<dynamic> batchRows = const [];
-      try {
-        batchRows = await supabase
-            .from('product_batches')
-            .select('batch_id, product_id, expiry_date, quantity')
-            .eq('branch_id', branchId)
-            .gt('quantity', 0)
-            .not('expiry_date', 'is', null)
-            .order('expiry_date', ascending: true);
-
-        if (batchRows.isEmpty && invRows.isNotEmpty) {
-          batchRows = await supabase
-              .from('product_batches')
-              .select('batch_id, product_id, expiry_date, quantity')
-              .gt('quantity', 0)
-              .not('expiry_date', 'is', null)
-              .order('expiry_date', ascending: true);
-        }
-      } on PostgrestException catch (e) {
-        debugPrint('[HomePage] batches query failed: ${e.code}${e.message}');
-        lastError ??= 'Batches read failed (${e.code ?? e.message})';
       }
 
       int expiringSoon = 0;
@@ -245,7 +257,7 @@ class _HomePageState extends State<HomePage> {
             pName = pRow?['product_name']?.toString() ?? pName;
           } catch (_) {}
         }
-        priority = 'Review $pName expiring on$expDate.';
+        priority = 'Review $pName expiring on $expDate.';
       }
 
       if (!mounted) return;
@@ -260,6 +272,7 @@ class _HomePageState extends State<HomePage> {
         _priorityText = priority;
         _syncError = lastError;
         _isLoading = false;
+        _hasLoaded = true;
       });
     } catch (e) {
       debugPrint('[HomePage] Overview load error: $e');
@@ -269,6 +282,7 @@ class _HomePageState extends State<HomePage> {
         _priorityText =
             'Could not sync overview from database. Pull down to retry.';
         _isLoading = false;
+        _hasLoaded = true;
       });
     }
   }
@@ -299,7 +313,7 @@ class _HomePageState extends State<HomePage> {
     ];
     final wd = weekdays[now.weekday - 1];
     final mo = months[now.month - 1];
-    return '$wd,${now.day} $mo${now.year}';
+    return '$wd, ${now.day} $mo ${now.year}';
   }
 
   void _goToInventory(BuildContext context) {
@@ -624,6 +638,24 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 30),
+      child: _hasLoaded
+          ? KeyedSubtree(
+              key: const ValueKey('content'),
+              child: _buildContent(context),
+            )
+          : Scaffold(
+              key: const ValueKey('loading'),
+              backgroundColor: kBg,
+              body: const Center(
+                child: CircularProgressIndicator(color: kDark),
+              ),
+            ),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final totalAlerts = _lowStockCount + _expiringSoonCount;
     final badgeAlerts = totalAlerts + _expiredCount;
 
@@ -657,7 +689,7 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           Flexible(
                             child: Text(
-                              '${_greeting()},${_userName.toUpperCase()}',
+                              '${_greeting()}, ${_userName.toUpperCase()}',
                               overflow: TextOverflow.ellipsis,
                               style: inter(10, w: FontWeight.w500, c: kDark),
                             ),
@@ -743,7 +775,7 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       Text('Overview', style: playfair(24, w: FontWeight.w700)),
                       Text(
-                        '$_branchName${_formattedDate()}',
+                        '$_branchName • ${_formattedDate()}',
                         style: inter(11, c: Colors.black54),
                       ),
                       if (_syncError != null) ...[

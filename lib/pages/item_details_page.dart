@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../theme.dart';
@@ -29,12 +30,30 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
     'R': 'Return to supplier',
   };
 
+  // Exact 3 categories from public.product_categories
+  static const List<Map<String, dynamic>> _dbCategories = [
+    {'id': 1, 'name': 'Skincare', 'prefix': 'SKN'},
+    {'id': 2, 'name': 'Treatment Supplies', 'prefix': 'SUP'},
+    {'id': 3, 'name': 'Retail Products', 'prefix': 'RTL'},
+  ];
+
+  static const List<String> _unitOptions = [
+    'units',
+    'bottle',
+    'pack',
+    'tube',
+    'box',
+    'jar',
+    'sachet',
+  ];
+
   bool _isLoading = true;
   bool _isSaving = false;
   bool _hasChanges = false;
   String? _errorMessage;
 
   int _branchId = 1;
+  int _categoryId = 1;
   int? _activeBatchId;
   String _productName = '';
   String _productCode = '';
@@ -74,6 +93,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
             reorder_marked,
             products!inner (
               product_id,
+              category_id,
               product_name,
               product_code,
               unit_of_measure,
@@ -97,7 +117,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
       final categoryMap =
           product['product_categories'] as Map<String, dynamic>? ?? {};
 
-      final rawBatches = product['product_batches'] as List? ?? [];
+      final rawBatches = product['product_batches'] as List<dynamic>? ?? [];
       final batches = rawBatches
           .map((e) => Map<String, dynamic>.from(e as Map))
           .where(
@@ -105,7 +125,6 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
           )
           .toList();
 
-      // Sort batches by earliest expiry date for FEFO
       batches.sort((a, b) {
         final da = DateTime.tryParse(a['expiry_date']?.toString() ?? '');
         final db = DateTime.tryParse(b['expiry_date']?.toString() ?? '');
@@ -137,14 +156,14 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
         final mResp = await supabase
             .from('stock_movements')
             .select(
-              'movement_id, movement_type, movement_reason, quantity, remarks, movement_date, users(full_name, email)',
+              'movement_id, movement_type, movement_reason, quantity, remarks, movement_date, users(name)',
             )
             .eq('product_id', widget.productId)
             .eq('branch_id', branchId)
             .order('movement_date', ascending: false)
-            .limit(10);
+            .limit(4);
 
-        movementRows = (mResp as List)
+        movementRows = (mResp as List<dynamic>)
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
       } on PostgrestException catch (e) {
@@ -160,7 +179,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
               .eq('product_id', widget.productId)
               .eq('branch_id', branchId)
               .order('movement_date', ascending: false)
-              .limit(10);
+              .limit(4);
           movementRows = (mResp as List)
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
@@ -170,6 +189,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
       if (!mounted) return;
       setState(() {
         _branchId = branchId;
+        _categoryId = (product['category_id'] as num?)?.toInt() ?? 1;
         _activeBatchId = activeBatchId;
         _productName = (product['product_name'] ?? 'Unnamed item').toString();
         _productCode = (product['product_code'] ?? '').toString();
@@ -193,9 +213,492 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
     }
   }
 
+  String _toIsoDate(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  void _showEditProductDialog() {
+    final formKey = GlobalKey<FormState>();
+    final nameController = TextEditingController(text: _productName);
+    final codeController = TextEditingController(text: _productCode);
+    final stockController = TextEditingController(
+      text: _formatNum(_currentStock),
+    );
+    final minStockController = TextEditingController(
+      text: _formatNum(_minStock),
+    );
+
+    int selectedCategoryId = _dbCategories.any((c) => c['id'] == _categoryId)
+        ? _categoryId
+        : 1;
+    String selectedUnit = _unitOptions.contains(_unit) ? _unit : 'units';
+    DateTime? selectedExpiryDate = _soonestExpiry;
+    bool isDialogSaving = false;
+    String? dialogError;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Future<void> pickExpiryDate() async {
+              final now = DateTime.now();
+              final picked = await showDatePicker(
+                context: dialogContext,
+                initialDate:
+                    selectedExpiryDate ?? now.add(const Duration(days: 180)),
+                firstDate: DateTime(now.year - 1),
+                lastDate: DateTime(now.year + 10),
+              );
+              if (picked != null) {
+                setDialogState(() => selectedExpiryDate = picked);
+              }
+            }
+
+            Future<void> handleSave() async {
+              if (!formKey.currentState!.validate()) return;
+
+              final productName = nameController.text.trim();
+              final productCode = codeController.text.trim().toUpperCase();
+              final stockQty =
+                  double.tryParse(stockController.text.trim()) ?? 0;
+              final minStockQty =
+                  double.tryParse(minStockController.text.trim()) ?? 0;
+
+              setDialogState(() {
+                isDialogSaving = true;
+                dialogError = null;
+              });
+
+              try {
+                final supabase = Supabase.instance.client;
+
+                // 1. Update products table
+                await supabase
+                    .from('products')
+                    .update({
+                      'category_id': selectedCategoryId,
+                      'product_name': productName,
+                      'product_code': productCode,
+                      'unit_of_measure': selectedUnit,
+                    })
+                    .eq('product_id', widget.productId);
+
+                // 2. Update inventory table
+                await supabase
+                    .from('inventory')
+                    .update({
+                      'current_stock': stockQty,
+                      'min_stock_level': minStockQty,
+                    })
+                    .eq('inventory_id', widget.inventoryId);
+
+                // 3. Update active batch row (or create one if missing)
+                final expiryIso = selectedExpiryDate != null
+                    ? _toIsoDate(selectedExpiryDate!)
+                    : null;
+
+                if (_activeBatchId != null) {
+                  await supabase
+                      .from('product_batches')
+                      .update({'quantity': stockQty, 'expiry_date': expiryIso})
+                      .eq('batch_id', _activeBatchId!);
+                } else {
+                  final codePart = productCode.isNotEmpty
+                      ? productCode
+                      : '${widget.productId}';
+                  await supabase.from('product_batches').insert({
+                    'branch_id': _branchId,
+                    'product_id': widget.productId,
+                    'batch_number': 'BATCH-$codePart',
+                    'quantity': stockQty,
+                    'expiry_date': expiryIso,
+                    'received_date': _toIsoDate(DateTime.now()),
+                  });
+                }
+
+                _hasChanges = true;
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
+                }
+                await _loadItemDetails();
+
+                if (!mounted) return;
+                _showSnackBar('Updated "$productName" ($productCode).');
+              } catch (e) {
+                setDialogState(() {
+                  isDialogSaving = false;
+                  dialogError = 'Failed to update product: $e';
+                });
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: kWhite,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              title: Text(
+                'Edit Product',
+                style: playfair(18, w: FontWeight.w700, c: kDark),
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextFormField(
+                        controller: nameController,
+                        enabled: !isDialogSaving,
+                        textCapitalization: TextCapitalization.words,
+                        style: inter(13, c: kDark),
+                        decoration: InputDecoration(
+                          labelText: 'Product name',
+                          hintText: 'e.g. Soothing Aloe Gel',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                        validator: (value) {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Please enter a product name';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int>(
+                        initialValue: selectedCategoryId,
+                        decoration: InputDecoration(
+                          labelText: 'Category',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                        items: _dbCategories
+                            .map(
+                              (cat) => DropdownMenuItem<int>(
+                                value: cat['id'] as int,
+                                child: Text(
+                                  cat['name'] as String,
+                                  style: inter(13, c: kDark),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: isDialogSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setDialogState(
+                                    () => selectedCategoryId = value,
+                                  );
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: codeController,
+                        enabled: !isDialogSaving,
+                        textCapitalization: TextCapitalization.characters,
+                        style: inter(13, c: kDark),
+                        decoration: InputDecoration(
+                          labelText: 'Product code',
+                          hintText: 'e.g. SKN-003',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                        validator: (value) {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Please enter a product code';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedUnit,
+                        decoration: InputDecoration(
+                          labelText: 'Unit of measure',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                        items: _unitOptions
+                            .map(
+                              (unit) => DropdownMenuItem<String>(
+                                value: unit,
+                                child: Text(unit, style: inter(13, c: kDark)),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: isDialogSaving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setDialogState(() => selectedUnit = value);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: stockController,
+                              enabled: !isDialogSaving,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              style: inter(13, c: kDark),
+                              decoration: InputDecoration(
+                                labelText: 'Stock qty',
+                                hintText: 'e.g. 20',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                              validator: (value) {
+                                if (value == null || value.trim().isEmpty) {
+                                  return 'Required';
+                                }
+                                final parsed = int.tryParse(value.trim());
+                                if (parsed == null || parsed < 0) {
+                                  return 'Invalid';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextFormField(
+                              controller: minStockController,
+                              enabled: !isDialogSaving,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              style: inter(13, c: kDark),
+                              decoration: InputDecoration(
+                                labelText: 'Min stock',
+                                hintText: 'e.g. 5',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                              validator: (value) {
+                                if (value == null || value.trim().isEmpty) {
+                                  return 'Required';
+                                }
+                                final parsed = int.tryParse(value.trim());
+                                if (parsed == null || parsed < 0) {
+                                  return 'Invalid';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      InkWell(
+                        onTap: isDialogSaving ? null : pickExpiryDate,
+                        borderRadius: BorderRadius.circular(10),
+                        child: InputDecorator(
+                          decoration: InputDecoration(
+                            labelText: 'Expiry date (optional)',
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            isDense: true,
+                            suffixIcon: selectedExpiryDate != null
+                                ? IconButton(
+                                    icon: const Icon(Icons.close, size: 18),
+                                    onPressed: isDialogSaving
+                                        ? null
+                                        : () => setDialogState(
+                                            () => selectedExpiryDate = null,
+                                          ),
+                                  )
+                                : const Icon(
+                                    Icons.calendar_today_outlined,
+                                    size: 18,
+                                  ),
+                          ),
+                          child: Text(
+                            selectedExpiryDate != null
+                                ? _formatDate(selectedExpiryDate)
+                                : 'Tap to select date',
+                            style: inter(
+                              13,
+                              c: selectedExpiryDate != null
+                                  ? kDark
+                                  : const Color(0xFF8E8E93),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (dialogError != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          dialogError!,
+                          style: inter(
+                            11,
+                            w: FontWeight.w500,
+                            c: const Color(0xFFFF3B30),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isDialogSaving
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: Text(
+                    'Cancel',
+                    style: inter(
+                      13,
+                      w: FontWeight.w500,
+                      c: const Color(0xFF6B7280),
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: isDialogSaving ? null : handleSave,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF5D8A8C),
+                    foregroundColor: kWhite,
+                    shape: const StadiumBorder(),
+                  ),
+                  child: isDialogSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: kWhite,
+                          ),
+                        )
+                      : Text(
+                          'Save',
+                          style: inter(13, w: FontWeight.w600, c: kWhite),
+                        ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _confirmDeleteProduct() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: kWhite,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: Text(
+            'Delete Product?',
+            style: playfair(18, w: FontWeight.w700, c: kDark),
+          ),
+          content: Text(
+            'Are you sure you want to delete "$_productName"? This will remove the product, its stock record, batches, and movement history.',
+            style: inter(13, w: FontWeight.w400, c: const Color(0xFF4B5563)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(
+                'Cancel',
+                style: inter(
+                  13,
+                  w: FontWeight.w500,
+                  c: const Color(0xFF6B7280),
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                _deleteProduct();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFF3B30),
+                foregroundColor: kWhite,
+                shape: const StadiumBorder(),
+              ),
+              child: Text(
+                'Delete',
+                style: inter(13, w: FontWeight.w600, c: kWhite),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _deleteProduct() async {
+    if (_isSaving) return;
+    setState(() => _isSaving = true);
+
+    try {
+      final supabase = Supabase.instance.client;
+
+      // Remove child records first to satisfy foreign key constraints
+      await supabase
+          .from('stock_movements')
+          .delete()
+          .eq('product_id', widget.productId);
+      await supabase
+          .from('product_batches')
+          .delete()
+          .eq('product_id', widget.productId);
+      await supabase
+          .from('inventory')
+          .delete()
+          .eq('product_id', widget.productId);
+      await supabase
+          .from('products')
+          .delete()
+          .eq('product_id', widget.productId);
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      debugPrint('[ItemDetails] delete error: $e');
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      _showSnackBar('Failed to delete product: $e');
+    }
+  }
+
   Future<void> _recordMovement({
-    required String movementType, // 'IN', 'OUT', 'ADJUST'
-    required double deltaQty, // movement_quantity (positive for IN/OUT/ADJUST)
+    required String movementType,
+    required double deltaQty,
     required double newStockTotal,
     String? movementReason,
     String? remarks,
@@ -218,13 +721,11 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
 
     setState(() => _isSaving = true);
     try {
-      // 1. Update inventory current_stock
       await supabase
           .from('inventory')
           .update({'current_stock': newStockTotal})
           .eq('inventory_id', widget.inventoryId);
 
-      // 2. Keep active batch quantity aligned
       final batchRow = await supabase
           .from('product_batches')
           .select('quantity')
@@ -250,7 +751,6 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
             .eq('batch_id', _activeBatchId!);
       }
 
-      // 3. Insert into stock_movements (movement_reason is required for OUT)
       await supabase.from('stock_movements').insert({
         'product_id': widget.productId,
         'batch_id': _activeBatchId!,
@@ -303,6 +803,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
 
   void _showStockInDialog() {
     int quantity = 1;
+    final qtyController = TextEditingController(text: '1');
     final remarksController = TextEditingController();
 
     showDialog<void>(
@@ -310,6 +811,17 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            void setQty(int value) {
+              final next = value < 1 ? 1 : value;
+              setDialogState(() {
+                quantity = next;
+                qtyController.text = '$next';
+                qtyController.selection = TextSelection.collapsed(
+                  offset: qtyController.text.length,
+                );
+              });
+            }
+
             return AlertDialog(
               backgroundColor: kWhite,
               shape: RoundedRectangleBorder(
@@ -335,20 +847,41 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                     children: [
                       IconButton(
                         onPressed: quantity > 1
-                            ? () => setDialogState(() => quantity--)
+                            ? () => setQty(quantity - 1)
                             : null,
                         icon: const Icon(Icons.remove_circle_outline),
                         color: kDark,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Text(
-                          '+$quantity $_unit',
+                      SizedBox(
+                        width: 84,
+                        child: TextField(
+                          controller: qtyController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          textAlign: TextAlign.center,
                           style: inter(16, w: FontWeight.w700, c: kDark),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onChanged: (value) {
+                            final parsed = int.tryParse(value.trim());
+                            setDialogState(() {
+                              quantity = parsed ?? 0;
+                            });
+                          },
                         ),
                       ),
                       IconButton(
-                        onPressed: () => setDialogState(() => quantity++),
+                        onPressed: () => setQty(quantity + 1),
                         icon: const Icon(Icons.add_circle_outline),
                         color: kDark,
                       ),
@@ -383,7 +916,12 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                 ),
                 ElevatedButton(
                   onPressed: () {
-                    final qty = quantity.toDouble();
+                    final parsed = int.tryParse(qtyController.text.trim()) ?? 0;
+                    if (parsed <= 0) {
+                      _showSnackBar('Please enter a quantity greater than 0.');
+                      return;
+                    }
+                    final qty = parsed.toDouble();
                     final remarks = remarksController.text;
                     Navigator.pop(dialogContext);
                     _recordMovement(
@@ -418,7 +956,9 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
       return;
     }
 
+    final maxQty = _currentStock.floor();
     int quantity = 1;
+    final qtyController = TextEditingController(text: '1');
     String selectedReason = 'T';
     final remarksController = TextEditingController();
 
@@ -427,6 +967,17 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            void setQty(int value) {
+              final next = value.clamp(1, maxQty);
+              setDialogState(() {
+                quantity = next;
+                qtyController.text = '$next';
+                qtyController.selection = TextSelection.collapsed(
+                  offset: qtyController.text.length,
+                );
+              });
+            }
+
             return AlertDialog(
               backgroundColor: kWhite,
               shape: RoundedRectangleBorder(
@@ -452,21 +1003,42 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                     children: [
                       IconButton(
                         onPressed: quantity > 1
-                            ? () => setDialogState(() => quantity--)
+                            ? () => setQty(quantity - 1)
                             : null,
                         icon: const Icon(Icons.remove_circle_outline),
                         color: kDark,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Text(
-                          '-$quantity $_unit',
+                      SizedBox(
+                        width: 84,
+                        child: TextField(
+                          controller: qtyController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          textAlign: TextAlign.center,
                           style: inter(16, w: FontWeight.w700, c: kDark),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onChanged: (value) {
+                            final parsed = int.tryParse(value.trim());
+                            setDialogState(() {
+                              quantity = parsed ?? 0;
+                            });
+                          },
                         ),
                       ),
                       IconButton(
-                        onPressed: quantity < _currentStock.floor()
-                            ? () => setDialogState(() => quantity++)
+                        onPressed: quantity < maxQty
+                            ? () => setQty(quantity + 1)
                             : null,
                         icon: const Icon(Icons.add_circle_outline),
                         color: kDark,
@@ -526,7 +1098,16 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                 ),
                 ElevatedButton(
                   onPressed: () {
-                    final qty = quantity.toDouble();
+                    final parsed = int.tryParse(qtyController.text.trim()) ?? 0;
+                    if (parsed <= 0) {
+                      _showSnackBar('Please enter a quantity greater than 0.');
+                      return;
+                    }
+                    if (parsed > maxQty) {
+                      _showSnackBar('Cannot remove more than $maxQty.');
+                      return;
+                    }
+                    final qty = parsed.toDouble();
                     final remarks = remarksController.text;
                     Navigator.pop(dialogContext);
                     _recordMovement(
@@ -838,7 +1419,6 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Product Header Card
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(14),
@@ -903,19 +1483,33 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                           ),
                         ),
                         const SizedBox(height: 14),
-
-                        // Section Header: Stock Information
-                        Text(
-                          'Stock Information',
-                          style: inter(
-                            12,
-                            w: FontWeight.w500,
-                            c: const Color(0xFF6B7280),
-                          ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Stock Information',
+                              style: inter(
+                                12,
+                                w: FontWeight.w500,
+                                c: const Color(0xFF6B7280),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Edit Product',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              icon: const Icon(
+                                Icons.edit_outlined,
+                                size: 18,
+                                color: kDark,
+                              ),
+                              onPressed: _isSaving
+                                  ? null
+                                  : _showEditProductDialog,
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 8),
-
-                        // Stock Information Card
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(16),
@@ -1042,8 +1636,6 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                           ),
                         ),
                         const SizedBox(height: 12),
-
-                        // 2-Column Quick Action Cards
                         Row(
                           children: [
                             Expanded(
@@ -1068,8 +1660,6 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                           ],
                         ),
                         const SizedBox(height: 12),
-
-                        // Full-Width Dark Pill Button: Adjust Stock
                         Material(
                           color: kDark,
                           shape: const StadiumBorder(),
@@ -1127,14 +1717,11 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                           ),
                         ),
                         const SizedBox(height: 16),
-
-                        // Section Header: Recent movement
                         Text(
                           'Recent movement',
                           style: inter(13, w: FontWeight.w600, c: kDark),
                         ),
                         const SizedBox(height: 10),
-
                         if (_movements.isEmpty)
                           Container(
                             width: double.infinity,
@@ -1163,11 +1750,7 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                             final remarks = m['remarks']?.toString().trim();
                             final userMap = m['users'] as Map<String, dynamic>?;
                             final actor =
-                                (userMap?['full_name']?.toString() ??
-                                        userMap?['email']?.toString() ??
-                                        'Staff')
-                                    .split('@')
-                                    .first;
+                                (userMap?['name']?.toString() ?? 'Staff');
                             final timeStr = _formatTimestamp(
                               m['movement_date']?.toString(),
                             );
@@ -1195,6 +1778,8 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                             final subtitle =
                                 (remarks != null && remarks.isNotEmpty)
                                 ? remarks
+                                : type == 'IN'
+                                ? 'Received'
                                 : (_outReasonLabels[reasonCode] ??
                                       'Inventory update');
 
@@ -1209,6 +1794,35 @@ class _ItemDetailsPageState extends State<ItemDetailsPage> {
                               isLast: index == _movements.length - 1,
                             );
                           }),
+                        const SizedBox(height: 24),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _isSaving ? null : _confirmDeleteProduct,
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              color: Color(0xFFFF3B30),
+                              size: 20,
+                            ),
+                            label: Text(
+                              'Delete Product',
+                              style: inter(
+                                13,
+                                w: FontWeight.w600,
+                                c: const Color(0xFFFF3B30),
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              side: const BorderSide(
+                                color: Color(0xFFFF3B30),
+                                width: 1.2,
+                              ),
+                              shape: const StadiumBorder(),
+                              backgroundColor: kWhite,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),

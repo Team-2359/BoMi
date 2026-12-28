@@ -17,6 +17,11 @@ class _StockMovementHistoryPageState extends State<StockMovementHistoryPage> {
   int _currentPage = 1;
   static const int _pageSize = 10;
 
+  // Role & access control
+  bool _isCheckingAccess = true;
+  bool _isAccessLocked = false;
+  String _currentRole = 'Staff';
+
   List<_MovementRecord> _records = [];
   bool _isLoading = true;
   String? _errorMessage;
@@ -24,7 +29,69 @@ class _StockMovementHistoryPageState extends State<StockMovementHistoryPage> {
   @override
   void initState() {
     super.initState();
-    _fetchMovements();
+    _checkRoleAndLoad();
+  }
+
+  Future<void> _checkRoleAndLoad() async {
+    if (mounted) {
+      setState(() {
+        _isCheckingAccess = true;
+        _isAccessLocked = false;
+      });
+    }
+
+    final supabase = Supabase.instance.client;
+    final authUser = supabase.auth.currentUser;
+
+    if (authUser == null) {
+      if (!mounted) return;
+      setState(() {
+        _currentRole = 'Guest';
+        _isAccessLocked = true;
+        _isCheckingAccess = false;
+        _isLoading = false;
+      });
+      return;
+    }
+
+    String roleName = '';
+    try {
+      final userRow = await supabase
+          .from('users')
+          .select('roles(role_name)')
+          .eq('user_id', authUser.id)
+          .maybeSingle();
+
+      if (userRow != null) {
+        final roleMap = userRow['roles'] as Map<String, dynamic>?;
+        roleName = (roleMap?['role_name'] ?? '').toString().trim();
+      }
+    } on PostgrestException catch (e) {
+      debugPrint('[MovementHistory] role check failed: ${e.code} ${e.message}');
+    } catch (e) {
+      debugPrint('[MovementHistory] role check error: $e');
+    }
+
+    final isManager = roleName.toLowerCase().contains('manager');
+
+    if (!mounted) return;
+    if (!isManager) {
+      setState(() {
+        _currentRole = roleName.isEmpty ? 'Staff' : roleName;
+        _isAccessLocked = true;
+        _isCheckingAccess = false;
+        _isLoading = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _currentRole = roleName;
+      _isAccessLocked = false;
+      _isCheckingAccess = false;
+    });
+
+    await _fetchMovements();
   }
 
   Future<void> _fetchMovements() async {
@@ -147,6 +214,84 @@ class _StockMovementHistoryPageState extends State<StockMovementHistoryPage> {
     );
   }
 
+  Widget _buildLockedView() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: kWhite,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x08000000),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 68,
+                height: 68,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3EFFE),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: const Color(0xFF8B5CF6),
+                    width: 1.5,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.lock_outline_rounded,
+                  size: 32,
+                  color: Color(0xFF8B5CF6),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Manager Access Only',
+                style: playfair(22, w: FontWeight.w700, c: kDark),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Movement History is restricted to managers. '
+                'Your current role is $_currentRole.',
+                textAlign: TextAlign.center,
+                style: inter(
+                  13,
+                  w: FontWeight.w400,
+                  c: const Color(0xFF6B7280),
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.maybePop(context),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kDark,
+                    foregroundColor: kWhite,
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Text(
+                    'Go Back',
+                    style: inter(13, w: FontWeight.w600, c: kWhite),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredRecords;
@@ -175,125 +320,141 @@ class _StockMovementHistoryPageState extends State<StockMovementHistoryPage> {
           style: playfair(20, w: FontWeight.w500, c: kDark),
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.filter_alt_outlined, color: kDark, size: 26),
-            tooltip: 'Filter',
-            onPressed: _openFilterSheet,
-          ),
-          const SizedBox(width: 6),
+          if (!_isCheckingAccess && !_isAccessLocked) ...[
+            IconButton(
+              icon: const Icon(
+                Icons.filter_alt_outlined,
+                color: kDark,
+                size: 26,
+              ),
+              tooltip: 'Filter',
+              onPressed: _openFilterSheet,
+            ),
+            const SizedBox(width: 6),
+          ],
         ],
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 3-tab filter bar: All, In, Out
-              Row(
-                children: ['All', 'In', 'Out'].map((tab) {
-                  final isSelected = _selectedTab == tab;
-                  final isLast = tab == 'Out';
-                  return Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.only(right: isLast ? 0 : 10),
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _selectedTab = tab;
-                            _currentPage = 1;
-                          });
-                        },
-                        child: Container(
-                          height: 40,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: isSelected ? kDark : kWhite,
-                            borderRadius: BorderRadius.circular(12),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x06000000),
-                                blurRadius: 6,
-                                offset: Offset(0, 2),
+        child: _isCheckingAccess
+            ? const Center(child: CircularProgressIndicator(color: kDark))
+            : _isAccessLocked
+            ? _buildLockedView()
+            : Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // 3-tab filter bar: All, In, Out
+                    Row(
+                      children: ['All', 'In', 'Out'].map((tab) {
+                        final isSelected = _selectedTab == tab;
+                        final isLast = tab == 'Out';
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(right: isLast ? 0 : 10),
+                            child: GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _selectedTab = tab;
+                                  _currentPage = 1;
+                                });
+                              },
+                              child: Container(
+                                height: 40,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: isSelected ? kDark : kWhite,
+                                  borderRadius: BorderRadius.circular(12),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x06000000),
+                                      blurRadius: 6,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  tab,
+                                  style: inter(
+                                    13,
+                                    w: isSelected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    c: isSelected ? kWhite : kDark,
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                          child: Text(
-                            tab,
-                            style: inter(
-                              13,
-                              w: isSelected ? FontWeight.w600 : FontWeight.w500,
-                              c: isSelected ? kWhite : kDark,
                             ),
                           ),
-                        ),
-                      ),
+                        );
+                      }).toList(),
                     ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 12),
+                    const SizedBox(height: 12),
 
-              // Total Movements counter
-              Text(
-                'Total Movements : $totalCount',
-                style: inter(
-                  13,
-                  w: FontWeight.w400,
-                  c: const Color(0xFF6B7280),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // Movement cards list
-              Expanded(child: _buildList(visibleRecords)),
-              const SizedBox(height: 12),
-
-              // Bottom dark pill pagination bar
-              Container(
-                height: 48,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: const ShapeDecoration(
-                  color: kDark,
-                  shape: StadiumBorder(),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        Icons.chevron_left,
-                        color: safePage > 1
-                            ? const Color(0xFFD1D5DB)
-                            : const Color(0xFF6B7280),
-                        size: 26,
-                      ),
-                      onPressed: safePage > 1
-                          ? () => setState(() => _currentPage = safePage - 1)
-                          : null,
-                    ),
+                    // Total Movements counter
                     Text(
-                      'Page $safePage of $totalPages',
-                      style: inter(13, w: FontWeight.w600, c: kWhite),
-                    ),
-                    IconButton(
-                      icon: Icon(
-                        Icons.chevron_right,
-                        color: safePage < totalPages
-                            ? const Color(0xFFD1D5DB)
-                            : const Color(0xFF6B7280),
-                        size: 26,
+                      'Total Movements : $totalCount',
+                      style: inter(
+                        13,
+                        w: FontWeight.w400,
+                        c: const Color(0xFF6B7280),
                       ),
-                      onPressed: safePage < totalPages
-                          ? () => setState(() => _currentPage = safePage + 1)
-                          : null,
+                    ),
+                    const SizedBox(height: 10),
+
+                    // Movement cards list
+                    Expanded(child: _buildList(visibleRecords)),
+                    const SizedBox(height: 12),
+
+                    // Bottom dark pill pagination bar
+                    Container(
+                      height: 48,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: const ShapeDecoration(
+                        color: kDark,
+                        shape: StadiumBorder(),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.chevron_left,
+                              color: safePage > 1
+                                  ? const Color(0xFFD1D5DB)
+                                  : const Color(0xFF6B7280),
+                              size: 26,
+                            ),
+                            onPressed: safePage > 1
+                                ? () => setState(
+                                    () => _currentPage = safePage - 1,
+                                  )
+                                : null,
+                          ),
+                          Text(
+                            'Page $safePage of $totalPages',
+                            style: inter(13, w: FontWeight.w600, c: kWhite),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              Icons.chevron_right,
+                              color: safePage < totalPages
+                                  ? const Color(0xFFD1D5DB)
+                                  : const Color(0xFF6B7280),
+                              size: 26,
+                            ),
+                            onPressed: safePage < totalPages
+                                ? () => setState(
+                                    () => _currentPage = safePage + 1,
+                                  )
+                                : null,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
       ),
     );
   }

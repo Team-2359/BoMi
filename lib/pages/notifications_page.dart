@@ -37,6 +37,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
   List<_NotificationItem> _notifications = [];
   final Set<String> _readIds = {};
+  final Set<String> _dismissedIds = {};
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -101,17 +102,19 @@ class _NotificationsPageState extends State<NotificationsPage> {
         // 1. Low stock notification
         if (currentStock <= minStock || reorderMarked) {
           final id = 'low_$inventoryId';
-          generated.add(
-            _NotificationItem(
-              id: id,
-              title: name,
-              subtitle:
-                  '${_formatNum(currentStock)} $unit remaining • Min ${_formatNum(minStock)}',
-              timeAgo: _formatTimeAgo(updatedAt),
-              category: _NotificationCategory.lowStock,
-              isRead: _readIds.contains(id),
-            ),
-          );
+          if (!_dismissedIds.contains(id)) {
+            generated.add(
+              _NotificationItem(
+                id: id,
+                title: name,
+                subtitle:
+                    '${_formatNum(currentStock)} $unit remaining • Min ${_formatNum(minStock)}',
+                timeAgo: _formatTimeAgo(updatedAt),
+                category: _NotificationCategory.lowStock,
+                isRead: _readIds.contains(id),
+              ),
+            );
+          }
         }
 
         // 2. Expired / Expiring soon notifications from product_batches
@@ -141,30 +144,34 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
           if (daysLeft < 0) {
             final id = 'expired_$batchId';
-            generated.add(
-              _NotificationItem(
-                id: id,
-                title: name,
-                subtitle:
-                    '${_formatNum(qty)} $unit • expired ${_formatDate(expiryDay)}',
-                timeAgo: _formatTimeAgo(batchCreated),
-                category: _NotificationCategory.expired,
-                isRead: _readIds.contains(id),
-              ),
-            );
+            if (!_dismissedIds.contains(id)) {
+              generated.add(
+                _NotificationItem(
+                  id: id,
+                  title: name,
+                  subtitle:
+                      '${_formatNum(qty)} $unit • expired ${_formatDate(expiryDay)}',
+                  timeAgo: _formatTimeAgo(batchCreated),
+                  category: _NotificationCategory.expired,
+                  isRead: _readIds.contains(id),
+                ),
+              );
+            }
           } else if (daysLeft <= 90) {
             final id = 'exp_$batchId';
-            generated.add(
-              _NotificationItem(
-                id: id,
-                title: name,
-                subtitle:
-                    '${_formatNum(qty)} $unit • expires ${_formatDate(expiryDay)}',
-                timeAgo: _formatTimeAgo(batchCreated),
-                category: _NotificationCategory.expiring,
-                isRead: _readIds.contains(id),
-              ),
-            );
+            if (!_dismissedIds.contains(id)) {
+              generated.add(
+                _NotificationItem(
+                  id: id,
+                  title: name,
+                  subtitle:
+                      '${_formatNum(qty)} $unit • expires ${_formatDate(expiryDay)}',
+                  timeAgo: _formatTimeAgo(batchCreated),
+                  category: _NotificationCategory.expiring,
+                  isRead: _readIds.contains(id),
+                ),
+              );
+            }
           }
         }
       }
@@ -217,15 +224,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
   int get _unreadCount => _notifications.where((n) => !n.isRead).length;
 
   int get _lowStockCount => _notifications
-      .where((n) => n.category == _NotificationCategory.lowStock)
+      .where((n) => n.category == _NotificationCategory.lowStock && !n.isRead)
       .length;
 
   int get _expiringCount => _notifications
-      .where((n) => n.category == _NotificationCategory.expiring)
+      .where((n) => n.category == _NotificationCategory.expiring && !n.isRead)
       .length;
 
   int get _expiredCount => _notifications
-      .where((n) => n.category == _NotificationCategory.expired)
+      .where((n) => n.category == _NotificationCategory.expired && !n.isRead)
       .length;
 
   int _badgeCountForTab(String tab) {
@@ -267,6 +274,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
         _readIds.add(item.id);
       });
     }
+  }
+
+  void _deleteNotification(_NotificationItem item) {
+    setState(() {
+      _dismissedIds.add(item.id);
+      _notifications.removeWhere((n) => n.id == item.id);
+    });
   }
 
   @override
@@ -492,7 +506,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
         separatorBuilder: (_, _) => const SizedBox(height: 12),
         itemBuilder: (context, index) {
           final item = visibleItems[index];
-          return _NotificationCard(item: item, onTap: () => _markAsRead(item));
+          return _NotificationCard(
+            item: item,
+            onTap: () => _markAsRead(item),
+            onDelete: () => _deleteNotification(item),
+          );
         },
       ),
     );
@@ -502,8 +520,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
 class _NotificationCard extends StatelessWidget {
   final _NotificationItem item;
   final VoidCallback onTap;
+  final VoidCallback onDelete;
 
-  const _NotificationCard({required this.item, required this.onTap});
+  const _NotificationCard({
+    required this.item,
+    required this.onTap,
+    required this.onDelete,
+  });
 
   Color get _panelBgColor {
     switch (item.category) {
@@ -578,7 +601,7 @@ class _NotificationCard extends StatelessWidget {
                   child: Icon(_iconData, size: 36, color: _iconColor),
                 ),
 
-                // Content & Unread Indicator Dot
+                // Content & Unread Dot / Delete X Button
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
@@ -610,8 +633,8 @@ class _NotificationCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        if (!item.isRead) ...[
-                          const SizedBox(width: 10),
+                        const SizedBox(width: 10),
+                        if (!item.isRead)
                           Container(
                             width: 10,
                             height: 10,
@@ -619,8 +642,22 @@ class _NotificationCard extends StatelessWidget {
                               color: Color(0xFF0E6B5C),
                               shape: BoxShape.circle,
                             ),
+                          )
+                        else
+                          IconButton(
+                            tooltip: 'Delete notification',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: Colors.black38,
+                            ),
+                            onPressed: onDelete,
                           ),
-                        ],
                       ],
                     ),
                   ),

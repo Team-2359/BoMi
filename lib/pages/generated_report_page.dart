@@ -325,97 +325,137 @@ class _GeneratedReportPageState extends State<GeneratedReportPage> {
   }
 
   Future<Uint8List> _buildPdfBytes(_ReportSnapshot r) async {
-    final pdf = pw.Document();
+    final pdf = pw.Document(
+      theme: pw.ThemeData.withFont(
+        base: pw.Font.times(),
+        bold: pw.Font.timesBold(),
+        italic: pw.Font.timesItalic(),
+        boldItalic: pw.Font.timesBoldItalic(),
+      ),
+    );
 
-    final primaryDark = PdfColor.fromHex('#1F2937');
-    final slateMuted = PdfColor.fromHex('#6B7280');
-    final borderLight = PdfColor.fromHex('#E5E7EB');
-    final purpleAccent = PdfColor.fromHex('#6D28D9');
-    final purpleSoft = PdfColor.fromHex('#F5F3FF');
-    final greenAccent = PdfColor.fromHex('#16A34A');
-    final redAccent = PdfColor.fromHex('#DC2626');
-    final amberAccent = PdfColor.fromHex('#D97706');
-    final blueAccent = PdfColor.fromHex('#2563EB');
+    // Try to load Borneo Medispa logo from assets; fallback to text if unavailable.
+    // Change the path below to match your asset path in pubspec.yaml.
+    pw.MemoryImage? logoImage;
+    try {
+      final data = await rootBundle.load(
+        'assets/images/borneo_medispa_logo.png',
+      );
+      logoImage = pw.MemoryImage(data.buffer.asUint8List());
+    } catch (_) {
+      logoImage = null;
+    }
+
+    const black = PdfColors.black;
+    final darkGray = PdfColor.fromHex('#333333');
+    final midGray = PdfColor.fromHex('#666666');
+    final lightRule = PdfColor.fromHex('#CCCCCC');
 
     final netMovement = r.stockIn - r.stockOut;
     final netLabel = netMovement >= 0 ? '+$netMovement' : '$netMovement';
 
-    pw.Widget kpiCard(String label, String value, PdfColor accent) {
-      return pw.Expanded(
-        child: pw.Container(
-          padding: const pw.EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: pw.BoxDecoration(
-            color: PdfColors.white,
-            border: pw.Border(
-              top: pw.BorderSide(color: accent, width: 3),
-              left: pw.BorderSide(color: borderLight, width: 0.7),
-              right: pw.BorderSide(color: borderLight, width: 0.7),
-              bottom: pw.BorderSide(color: borderLight, width: 0.7),
-            ),
-          ),
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text(
-                label.toUpperCase(),
-                style: pw.TextStyle(
-                  fontSize: 7.5,
-                  fontWeight: pw.FontWeight.bold,
-                  color: slateMuted,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              pw.SizedBox(height: 5),
-              pw.Text(
-                value,
-                style: pw.TextStyle(
-                  fontSize: 20,
-                  fontWeight: pw.FontWeight.bold,
-                  color: primaryDark,
-                ),
-              ),
-            ],
-          ),
+    pw.Widget headerLogo() {
+      if (logoImage != null) {
+        return pw.Image(
+          logoImage,
+          width: 72,
+          height: 72,
+          fit: pw.BoxFit.contain,
+        );
+      }
+      return pw.Text(
+        'Borneo Medispa',
+        textAlign: pw.TextAlign.right,
+        style: pw.TextStyle(
+          fontSize: 16,
+          fontWeight: pw.FontWeight.bold,
+          color: black,
+          letterSpacing: 1.0,
         ),
       );
     }
 
-    pw.TableRow metricRow(
+    pw.Widget metaRow(String label, String value) {
+      return pw.Padding(
+        padding: const pw.EdgeInsets.only(bottom: 3),
+        child: pw.Row(
+          mainAxisSize: pw.MainAxisSize.min,
+          children: [
+            pw.SizedBox(
+              width: 82,
+              child: pw.Text(
+                label,
+                textAlign: pw.TextAlign.right,
+                style: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: black,
+                ),
+              ),
+            ),
+            pw.SizedBox(width: 10),
+            pw.SizedBox(
+              width: 112,
+              child: pw.Text(
+                value,
+                textAlign: pw.TextAlign.right,
+                style: pw.TextStyle(fontSize: 9, color: darkGray),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    pw.TableRow tableRow(
       String metric,
       String value,
-      String note, {
-      bool isAlt = false,
-      PdfColor? valueColor,
+      String status,
+      String notes, {
+      bool isLast = false,
     }) {
       return pw.TableRow(
-        decoration: isAlt
-            ? pw.BoxDecoration(color: PdfColor.fromHex('#F9FAFB'))
-            : null,
+        decoration: isLast
+            ? null
+            : pw.BoxDecoration(
+                border: pw.Border(
+                  bottom: pw.BorderSide(color: lightRule, width: 0.5),
+                ),
+              ),
         children: [
           pw.Padding(
-            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const pw.EdgeInsets.symmetric(vertical: 9, horizontal: 4),
             child: pw.Text(
               metric,
-              style: pw.TextStyle(fontSize: 10, color: primaryDark),
+              style: pw.TextStyle(fontSize: 10, color: darkGray),
             ),
           ),
           pw.Padding(
-            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const pw.EdgeInsets.symmetric(vertical: 9, horizontal: 4),
             child: pw.Text(
               value,
               textAlign: pw.TextAlign.center,
               style: pw.TextStyle(
                 fontSize: 10,
                 fontWeight: pw.FontWeight.bold,
-                color: valueColor ?? primaryDark,
+                color: black,
               ),
             ),
           ),
           pw.Padding(
-            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const pw.EdgeInsets.symmetric(vertical: 9, horizontal: 4),
             child: pw.Text(
-              note,
-              style: pw.TextStyle(fontSize: 9.5, color: slateMuted),
+              status,
+              textAlign: pw.TextAlign.center,
+              style: pw.TextStyle(fontSize: 9.5, color: darkGray),
+            ),
+          ),
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+            child: pw.Text(
+              notes,
+              textAlign: pw.TextAlign.right,
+              style: pw.TextStyle(fontSize: 9.5, color: midGray),
             ),
           ),
         ],
@@ -423,333 +463,356 @@ class _GeneratedReportPageState extends State<GeneratedReportPage> {
     }
 
     pdf.addPage(
-      pw.MultiPage(
+      pw.Page(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
-        footer: (pw.Context context) => pw.Container(
-          margin: const pw.EdgeInsets.only(top: 12),
-          padding: const pw.EdgeInsets.only(top: 8),
-          decoration: pw.BoxDecoration(
-            border: pw.Border(
-              top: pw.BorderSide(color: borderLight, width: 0.7),
-            ),
-          ),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        margin: const pw.EdgeInsets.fromLTRB(44, 46, 44, 40),
+        build: (pw.Context context) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
-              pw.Text(
-                'BoMI | Borneo Medispa Intelligence App',
-                style: pw.TextStyle(fontSize: 8.5, color: slateMuted),
-              ),
-              pw.Text(
-                'Page ${context.pageNumber} of ${context.pagesCount}',
-                style: pw.TextStyle(fontSize: 8.5, color: slateMuted),
-              ),
-            ],
-          ),
-        ),
-        build: (pw.Context context) => [
-          // Branded Header Banner
-          pw.Container(
-            width: double.infinity,
-            padding: const pw.EdgeInsets.all(20),
-            decoration: pw.BoxDecoration(
-              color: primaryDark,
-              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(10)),
-            ),
-            child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'BoMI',
-                      style: pw.TextStyle(
-                        fontSize: 22,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    pw.SizedBox(height: 3),
-                    pw.Text(
-                      'Weekly Inventory Summary Report',
-                      style: pw.TextStyle(
-                        fontSize: 11,
-                        color: PdfColor.fromHex('#D1D5DB'),
-                      ),
-                    ),
-                  ],
-                ),
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                  children: [
-                    pw.Container(
-                      padding: const pw.EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: pw.BoxDecoration(
-                        color: PdfColor.fromHex('#374151'),
-                        borderRadius: const pw.BorderRadius.all(
-                          pw.Radius.circular(12),
-                        ),
-                      ),
-                      child: pw.Text(
-                        '${_formatDate(r.periodStart)} - ${_formatDate(r.periodEnd)}',
-                        style: pw.TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColors.white,
-                        ),
-                      ),
-                    ),
-                    pw.SizedBox(height: 6),
-                    pw.Text(
-                      'Generated: ${_formatDateTime(r.generatedAt)}',
-                      style: pw.TextStyle(
-                        fontSize: 8.5,
-                        color: PdfColor.fromHex('#9CA3AF'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          pw.SizedBox(height: 22),
-
-          // Executive KPI Cards
-          pw.Text(
-            'Executive Overview',
-            style: pw.TextStyle(
-              fontSize: 13,
-              fontWeight: pw.FontWeight.bold,
-              color: primaryDark,
-            ),
-          ),
-          pw.SizedBox(height: 10),
-          pw.Row(
-            children: [
-              kpiCard('Total Items', '${r.totalItems}', blueAccent),
-              pw.SizedBox(width: 10),
-              kpiCard('Low Stock', '${r.lowStock}', amberAccent),
-              pw.SizedBox(width: 10),
-              kpiCard('Near Expiry', '${r.nearExpiry}', redAccent),
-            ],
-          ),
-          pw.SizedBox(height: 10),
-          pw.Row(
-            children: [
-              kpiCard('Stock In (7d)', '+${r.stockIn}', greenAccent),
-              pw.SizedBox(width: 10),
-              kpiCard('Stock Out (7d)', '-${r.stockOut}', redAccent),
-              pw.SizedBox(width: 10),
-              kpiCard('Net Change', netLabel, primaryDark),
-            ],
-          ),
-
-          pw.SizedBox(height: 24),
-
-          // Detailed Metrics Table
-          pw.Text(
-            'Inventory Metrics Breakdown',
-            style: pw.TextStyle(
-              fontSize: 13,
-              fontWeight: pw.FontWeight.bold,
-              color: primaryDark,
-            ),
-          ),
-          pw.SizedBox(height: 8),
-          pw.Table(
-            border: pw.TableBorder.all(color: borderLight, width: 0.7),
-            columnWidths: {
-              0: const pw.FlexColumnWidth(2.2),
-              1: const pw.FlexColumnWidth(1.0),
-              2: const pw.FlexColumnWidth(2.8),
-            },
-            children: [
-              pw.TableRow(
-                decoration: pw.BoxDecoration(color: primaryDark),
+              // Top Row: REPORT Title on left, Borneo Medispa Logo on right
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    child: pw.Text(
-                      'Metric',
-                      style: pw.TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'REPORT',
+                        style: pw.TextStyle(
+                          fontSize: 30,
+                          fontWeight: pw.FontWeight.bold,
+                          color: black,
+                          letterSpacing: 3.5,
+                        ),
                       ),
-                    ),
-                  ),
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    child: pw.Text(
-                      'Value',
-                      textAlign: pw.TextAlign.center,
-                      style: pw.TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
+                      pw.SizedBox(height: 4),
+                      pw.Text(
+                        'Weekly Inventory Summary',
+                        style: pw.TextStyle(
+                          fontSize: 11,
+                          color: midGray,
+                          letterSpacing: 0.5,
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    child: pw.Text(
-                      'Operational Status',
-                      style: pw.TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                      ),
-                    ),
-                  ),
+                  headerLogo(),
                 ],
               ),
-              metricRow(
-                'Total Tracked Items',
-                '${r.totalItems}',
-                'Active SKUs monitored in branch',
-              ),
-              metricRow(
-                'Low Stock Alerts',
-                '${r.lowStock}',
-                r.lowStock > 0
-                    ? 'At or below minimum threshold'
-                    : 'All items adequately stocked',
-                isAlt: true,
-                valueColor: r.lowStock > 0 ? amberAccent : greenAccent,
-              ),
-              metricRow(
-                'Near Expiry (90 days)',
-                '${r.nearExpiry}',
-                r.nearExpiry > 0
-                    ? 'Prioritize using FEFO order'
-                    : 'No batches expiring soon',
-                valueColor: r.nearExpiry > 0 ? redAccent : greenAccent,
-              ),
-              metricRow(
-                'Stock In (Last 7 Days)',
-                '+${r.stockIn}',
-                'Units received into inventory',
-                isAlt: true,
-                valueColor: greenAccent,
-              ),
-              metricRow(
-                'Stock Out (Last 7 Days)',
-                '-${r.stockOut}',
-                'Units dispensed or used',
-                valueColor: redAccent,
-              ),
-            ],
-          ),
 
-          pw.SizedBox(height: 24),
+              pw.SizedBox(height: 36),
 
-          // AI Key Findings Callout Box
-          pw.Text(
-            'AI Key Findings',
-            style: pw.TextStyle(
-              fontSize: 13,
-              fontWeight: pw.FontWeight.bold,
-              color: purpleAccent,
-            ),
-          ),
-          pw.SizedBox(height: 8),
-          pw.Container(
-            width: double.infinity,
-            padding: const pw.EdgeInsets.fromLTRB(14, 12, 14, 12),
-            decoration: pw.BoxDecoration(
-              color: purpleSoft,
-              border: pw.Border(
-                left: pw.BorderSide(color: purpleAccent, width: 3.5),
-              ),
-            ),
-            child: pw.Text(
-              r.keyFindings,
-              style: pw.TextStyle(
-                fontSize: 10.5,
-                color: primaryDark,
-                lineSpacing: 3.5,
-              ),
-            ),
-          ),
-
-          pw.SizedBox(height: 20),
-
-          // AI Recommended Actions
-          pw.Text(
-            'AI Recommended Actions',
-            style: pw.TextStyle(
-              fontSize: 13,
-              fontWeight: pw.FontWeight.bold,
-              color: purpleAccent,
-            ),
-          ),
-          pw.SizedBox(height: 8),
-          ...List.generate(r.recommendedActions.length, (index) {
-            final action = r.recommendedActions[index];
-            return pw.Container(
-              margin: const pw.EdgeInsets.only(bottom: 7),
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 9,
-              ),
-              decoration: pw.BoxDecoration(
-                color: PdfColors.white,
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-                border: pw.Border.all(color: borderLight, width: 0.7),
-              ),
-              child: pw.Row(
+              // Two-column metadata block (matching invoice layout)
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Container(
-                    width: 18,
-                    height: 18,
-                    alignment: pw.Alignment.center,
-                    decoration: pw.BoxDecoration(
-                      color: purpleAccent,
-                      shape: pw.BoxShape.circle,
-                    ),
-                    child: pw.Text(
-                      '${index + 1}',
-                      style: pw.TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'PREPARED FOR:',
+                        style: pw.TextStyle(
+                          fontSize: 9,
+                          fontWeight: pw.FontWeight.bold,
+                          color: black,
+                          letterSpacing: 0.6,
+                        ),
                       ),
-                    ),
+                      pw.SizedBox(height: 5),
+                      pw.Text(
+                        'Borneo Medispa',
+                        style: pw.TextStyle(fontSize: 10, color: darkGray),
+                      ),
+                      pw.Text(
+                        'BoMI Inventory Intelligence',
+                        style: pw.TextStyle(fontSize: 9.5, color: midGray),
+                      ),
+                    ],
                   ),
-                  pw.SizedBox(width: 10),
-                  pw.Expanded(
-                    child: pw.Text(
-                      action,
-                      style: pw.TextStyle(
-                        fontSize: 10,
-                        color: primaryDark,
-                        lineSpacing: 2.5,
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      metaRow('REPORT TYPE:', r.title),
+                      metaRow(
+                        'PERIOD:',
+                        '${_formatDate(r.periodStart)} - ${_formatDate(r.periodEnd)}',
                       ),
-                    ),
+                      metaRow('GENERATED:', _formatDateTime(r.generatedAt)),
+                    ],
                   ),
                 ],
               ),
-            );
-          }),
-        ],
+
+              pw.SizedBox(height: 34),
+
+              // Minimalist Monochrome Metrics Table
+              pw.Table(
+                columnWidths: {
+                  0: const pw.FlexColumnWidth(2.4),
+                  1: const pw.FlexColumnWidth(0.9),
+                  2: const pw.FlexColumnWidth(1.2),
+                  3: const pw.FlexColumnWidth(2.3),
+                },
+                children: [
+                  pw.TableRow(
+                    decoration: const pw.BoxDecoration(
+                      border: pw.Border(
+                        bottom: pw.BorderSide(color: black, width: 1),
+                      ),
+                    ),
+                    children: [
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(
+                          bottom: 8,
+                          left: 4,
+                          right: 4,
+                        ),
+                        child: pw.Text(
+                          'DESCRIPTION',
+                          style: pw.TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(
+                          bottom: 8,
+                          left: 4,
+                          right: 4,
+                        ),
+                        child: pw.Text(
+                          'QTY',
+                          textAlign: pw.TextAlign.center,
+                          style: pw.TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(
+                          bottom: 8,
+                          left: 4,
+                          right: 4,
+                        ),
+                        child: pw.Text(
+                          'STATUS',
+                          textAlign: pw.TextAlign.center,
+                          style: pw.TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(
+                          bottom: 8,
+                          left: 4,
+                          right: 4,
+                        ),
+                        child: pw.Text(
+                          'REMARKS',
+                          textAlign: pw.TextAlign.right,
+                          style: pw.TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  tableRow(
+                    'Total Tracked Items',
+                    '${r.totalItems}',
+                    'Active',
+                    'SKUs monitored in branch',
+                  ),
+                  tableRow(
+                    'Low Stock Alerts',
+                    '${r.lowStock}',
+                    r.lowStock > 0 ? 'Action Needed' : 'Optimal',
+                    r.lowStock > 0 ? 'At or below minimum' : 'Healthy levels',
+                  ),
+                  tableRow(
+                    'Near Expiry ($_expiringWindowDays days)',
+                    '${r.nearExpiry}',
+                    r.nearExpiry > 0 ? 'Monitor' : 'Clear',
+                    r.nearExpiry > 0
+                        ? 'Prioritize FEFO usage'
+                        : 'No expiring batches',
+                  ),
+                  tableRow(
+                    'Stock In (Last 7 Days)',
+                    '+${r.stockIn}',
+                    'Received',
+                    'Inbound inventory units',
+                  ),
+                  tableRow(
+                    'Stock Out (Last 7 Days)',
+                    '-${r.stockOut}',
+                    'Used',
+                    'Outbound inventory units',
+                    isLast: true,
+                  ),
+                ],
+              ),
+
+              // Closing table rule + Summary line (like Subtotal/Total)
+              pw.Container(
+                decoration: const pw.BoxDecoration(
+                  border: pw.Border(top: pw.BorderSide(color: black, width: 1)),
+                ),
+                padding: const pw.EdgeInsets.only(top: 10),
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text(
+                      'NET 7-DAY MOVEMENT',
+                      style: pw.TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: black,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    pw.Text(
+                      '$netLabel units',
+                      style: pw.TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: black,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              pw.SizedBox(height: 30),
+
+              // AI Key Findings
+              pw.Text(
+                'KEY FINDINGS:',
+                style: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: black,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              pw.SizedBox(height: 6),
+              pw.Text(
+                r.keyFindings,
+                style: pw.TextStyle(
+                  fontSize: 10,
+                  color: darkGray,
+                  lineSpacing: 3.5,
+                ),
+              ),
+
+              pw.SizedBox(height: 22),
+
+              // AI Recommended Actions
+              pw.Text(
+                'RECOMMENDED ACTIONS:',
+                style: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: black,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              pw.SizedBox(height: 6),
+              ...List.generate(r.recommendedActions.take(4).length, (index) {
+                return pw.Padding(
+                  padding: const pw.EdgeInsets.only(bottom: 5),
+                  child: pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.SizedBox(
+                        width: 16,
+                        child: pw.Text(
+                          '${index + 1}.',
+                          style: pw.TextStyle(
+                            fontSize: 9.8,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                          ),
+                        ),
+                      ),
+                      pw.Expanded(
+                        child: pw.Text(
+                          r.recommendedActions[index],
+                          style: pw.TextStyle(
+                            fontSize: 9.8,
+                            color: darkGray,
+                            lineSpacing: 2.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+
+              pw.Spacer(),
+
+              // Minimalist Footer
+              pw.Container(
+                padding: const pw.EdgeInsets.only(top: 10),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border(
+                    top: pw.BorderSide(color: lightRule, width: 0.6),
+                  ),
+                ),
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          'DOCUMENT INFO:',
+                          style: pw.TextStyle(
+                            fontSize: 8,
+                            fontWeight: pw.FontWeight.bold,
+                            color: black,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        pw.SizedBox(height: 2),
+                        pw.Text(
+                          'Borneo Medispa | BoMI Inventory Report',
+                          style: pw.TextStyle(fontSize: 8.5, color: midGray),
+                        ),
+                      ],
+                    ),
+                    pw.Text(
+                      'Page 1 of 1',
+                      style: pw.TextStyle(
+                        fontSize: 8.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: black,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
 
